@@ -800,7 +800,10 @@ body.resizing { user-select: none; cursor: grabbing; }
 .net-legend .tx i { background: #1ea97c; }
 .net-legend b { font-weight: 600; font-variant-numeric: tabular-nums; }
 
-.disk-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-2); }
+/* 磁盘表固定布局：长挂载点省略显示，右侧容量列保持完整，避免撑出侧栏 */
+.disk-table { table-layout: fixed; }
+.disk-table th:last-child, .disk-table td:last-child { width: 104px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.disk-path { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .disk-bar { display: block; height: 3px; border-radius: 9px; background: var(--panel-3); margin-top: 2px; overflow: hidden; }
 .disk-bar > i { display: block; height: 100%; background: var(--accent-2); }
 .disk-bar.warn > i { background: var(--warn); }

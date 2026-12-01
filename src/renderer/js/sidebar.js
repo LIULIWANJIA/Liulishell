@@ -234,7 +234,7 @@ window.Sidebar = (function () {
           const pct = Math.min(100, d.usedPct || 0);
           const cls = pct > 90 ? 'hot' : pct > 75 ? 'warn' : '';
           return `<tr title="${U.esc((d.fs || '') + ' → ' + d.mount)}">
-            <td><div style="max-width:120px;overflow:hidden;text-overflow:ellipsis">${U.esc(d.mount)}</div>
+            <td><div class="disk-path">${U.esc(d.mount)}</div>
               <span class="disk-bar ${cls}"><i style="width:${pct}%"></i></span></td>
             <td>${U.esc(d.avail)} / ${U.esc(d.size)}</td>
           </tr>`;
