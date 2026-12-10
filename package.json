@@ -13,7 +13,7 @@
     "start": "electron .",
     "vendor": "node scripts/copy-vendor.js",
     "mock": "node test/mock-ssh-server.js",
-    "dist:win": "electron-builder --win nsis portable --x64 && electron-builder --win zip --x64 -c.compression=normal",
+    "dist:win": "electron-builder --win nsis portable --x64 & electron-builder --win zip --x64 -c.compression=normal",
     "dist:win:installer": "electron-builder --win nsis --x64",
     "dist:win:portable": "electron-builder --win portable --x64",
     "dist:win:dir": "electron-builder --win --x64 --dir",
