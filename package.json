@@ -2,7 +2,7 @@
   "name": "liulishell",
   "productName": "LIULI Shell",
   "desktopName": "LiuliShell.desktop",
-  "version": "1.20.9",
+  "version": "1.20.10",
   "description": "LIULI Shell - 跨平台 SSH 终端与服务器管理工具",
   "main": "src/main/main.js",
   "author": "LIULI",
@@ -13,7 +13,7 @@
     "start": "electron .",
     "vendor": "node scripts/copy-vendor.js",
     "mock": "node test/mock-ssh-server.js",
-    "dist:win": "electron-builder --win nsis portable --x64",
+    "dist:win": "electron-builder --win nsis portable zip --x64",
     "dist:win:installer": "electron-builder --win nsis --x64",
     "dist:win:portable": "electron-builder --win portable --x64",
     "dist:win:dir": "electron-builder --win --x64 --dir",
@@ -77,6 +77,12 @@
         },
         {
           "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
           "arch": [
             "x64"
           ]

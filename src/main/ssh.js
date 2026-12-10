@@ -21,11 +21,59 @@ function shq(p) {
   return "'" + String(p).replace(/'/g, "'\\''") + "'";
 }
 
+/** 解析 du 输出中的字节数（-sb / -sk / -s） */
+function parseDuBytes(out, blockSize) {
+  const lines = String(out || '').split('\n').map((x) => x.trim()).filter(Boolean);
+  for (const line of lines) {
+    const m = /^(\d+)\s/.exec(line);
+    if (m) return Number(m[1]) * (blockSize || 1);
+  }
+  return null;
+}
+
+/** 解析 df 对单个路径的输出：返回匹配挂载点的分区信息（块大小换算为字节） */
+function parseDfForPath(out, targetPath, blockSize) {
+  const target = String(targetPath || '');
+  const rows = [];
+  for (const raw of String(out || '').split('\n')) {
+    const line = raw.trim();
+    if (!line || /^Filesystem/i.test(line)) continue;
+    const p = line.split(/\s+/);
+    let idx = -1;
+    for (let i = 1; i + 3 < p.length; i++) {
+      if (/^\d+$/.test(p[i]) && /^\d+$/.test(p[i + 1]) && /^\d+$/.test(p[i + 2]) && /^\d+%$/.test(p[i + 3])) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) continue;
+    const mount = p.slice(idx + 4).join(' ');
+    if (!mount.startsWith('/')) continue;
+    rows.push({
+      fs: p[0],
+      type: idx >= 2 && !/^\d+$/.test(p[1]) ? p[1] : '',
+      mount,
+      size: Number(p[idx]) * blockSize,
+      used: Number(p[idx + 1]) * blockSize,
+      avail: Number(p[idx + 2]) * blockSize,
+      usePct: parseInt(p[idx + 3], 10) || 0
+    });
+  }
+  if (!rows.length) return null;
+  const hit = rows
+    .filter((r) => {
+      const m = r.mount.replace(/\/+$/, '') || '/';
+      return m === '/' || target === m || target.startsWith(m + '/');
+    })
+    .sort((a, b) => b.mount.length - a.mount.length)[0];
+  return hit || rows[rows.length - 1];
+}
+
 function fmtPerms(mode) {
   const type = (mode & 0o170000) === 0o040000 ? 'd' : (mode & 0o170000) === 0o120000 ? 'l' : '-';
   const bits = ['r', 'w', 'x'];
   let out = type;
-  for (let i = 6; i >= 0; i--) out += mode & (1 << i) ? bits[2 - (i % 3)] : '-';
+  for (let i = 8; i >= 0; i--) out += mode & (1 << i) ? bits[(8 - i) % 3] : '-';
   return out;
 }
 
@@ -1105,6 +1153,141 @@ class SshSession {
       await this.exec((move ? 'mv -f -- ' : 'cp -a -- ') + shq(src) + ' ' + shq(target), 60000);
     }
     return true;
+  }
+
+  /**
+   * 文件 / 文件夹详情：大小（文件夹递归统计）、路径、修改时间、权限、所在分区
+   * 文件夹大小优先用服务端 du（快），失败时回退到 SFTP 递归遍历（带条目上限）
+   */
+  async details(targetPath) {
+    const p = String(targetPath || '');
+    if (!p.startsWith('/')) throw new Error('路径必须是绝对路径');
+    const sftp = await this.getSftp();
+    const attrs = await sftpCall(sftp, 'lstat', p).catch((err) => {
+      throw new Error('无法读取文件属性: ' + (err.message || err));
+    });
+    const isDir = attrs.isDirectory();
+    const mode = Number(attrs.mode) || 0;
+    const name = p.replace(/\/+$/, '').split('/').filter(Boolean).pop() || '/';
+    const info = {
+      path: p,
+      name,
+      isDir,
+      isLink: attrs.isSymbolicLink(),
+      size: isDir ? null : Number(attrs.size) || 0,
+      mtime: (Number(attrs.mtime) || 0) * 1000,
+      mode,
+      perms: fmtPerms(mode),
+      uid: attrs.uid,
+      gid: attrs.gid,
+      owner: '',
+      group: '',
+      folder: null,
+      partition: null,
+      note: ''
+    };
+
+    if (isDir) {
+      const parsed = await this.folderSizeByDu(p);
+      if (parsed != null) {
+        info.size = parsed;
+        info.folder = { files: null, dirs: null, truncated: false };
+      } else {
+        const state = { size: 0, files: 0, dirs: 0, entries: 0, truncated: false };
+        try {
+          await this.walkSize(sftp, p, state, 0);
+          info.size = state.size;
+          info.folder = { files: state.files, dirs: state.dirs, truncated: state.truncated };
+          if (state.truncated) info.note = '文件夹较大，大小仅统计了前 20000 项';
+        } catch (err) {
+          info.note = '无法计算文件夹大小: ' + (err.message || err);
+        }
+      }
+    }
+
+    info.partition = await this.partitionOf(p);
+    // 所有者 / 群组（部分精简系统不支持 stat -c，失败时留空）
+    try {
+      const out = await this.exec(`stat -c '%U|%G' -- ${shq(p)} 2>/dev/null`, 5000);
+      const [u, g] = String(out || '').trim().split('|');
+      if (u) info.owner = u.trim();
+      if (g) info.group = g.trim();
+    } catch (_) {}
+    return info;
+  }
+
+  /** du -sb / -sk / -s 依次尝试，返回字节数；不可用返回 null */
+  async folderSizeByDu(p) {
+    const tries = [
+      ['-sb', 1],
+      ['-sk', 1024],
+      ['-s', 512]
+    ];
+    for (const [flag, block] of tries) {
+      try {
+        const out = await this.exec(`du ${flag} -- ${shq(p)} 2>/dev/null`, 20000);
+        const n = parseDuBytes(out, block);
+        if (n != null) return n;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /** SFTP 递归统计文件夹大小（不跟随符号链接） */
+  async walkSize(sftp, target, state, depth) {
+    if (depth > 32 || state.entries >= 20000) {
+      state.truncated = true;
+      return;
+    }
+    let attrs;
+    try {
+      attrs = await sftpCall(sftp, 'lstat', target);
+    } catch (_) {
+      return;
+    }
+    state.entries++;
+    if (attrs.isSymbolicLink()) {
+      state.size += Number(attrs.size) || 0;
+      return;
+    }
+    if (!attrs.isDirectory()) {
+      state.files++;
+      state.size += Number(attrs.size) || 0;
+      return;
+    }
+    state.dirs++;
+    state.size += Number(attrs.size) || 0;
+    let list = [];
+    try {
+      list = await sftpCall(sftp, 'readdir', target);
+    } catch (_) {
+      return;
+    }
+    for (const e of list || []) {
+      if (!e || e.filename === '.' || e.filename === '..') continue;
+      if (state.entries >= 20000) {
+        state.truncated = true;
+        return;
+      }
+      await this.walkSize(sftp, this.posixJoin(target, e.filename), state, depth + 1);
+    }
+  }
+
+  /** 读取路径所在分区：df -PTk → -Pk → -P 依次降级 */
+  async partitionOf(p) {
+    const tries = [
+      ['-PTk', 1024],
+      ['-Pk', 1024],
+      ['-P', 512]
+    ];
+    for (const [flag, block] of tries) {
+      try {
+        const out = await this.exec(`LC_ALL=C df ${flag} -- ${shq(p)} 2>/dev/null`, 8000);
+        const hit = parseDfForPath(out, p, block);
+        if (hit) return hit;
+      } catch (_) {}
+    }
+    return null;
   }
 
   async mkdir(remotePath) {

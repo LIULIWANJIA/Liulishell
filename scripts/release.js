@@ -19,6 +19,15 @@ const notes = opts.notes ? fs.readFileSync(opts.notes, 'utf8').trim() : '';
 const setupExe = path.join(ROOT, 'dist', `LIULI Shell Setup ${version}.exe`);
 const portableExe = path.join(ROOT, 'dist', `LIULI Shell ${version} Portable.exe`);
 
+function findPortableZip() {
+  const dir = path.join(ROOT, 'dist');
+  const name = fs
+    .readdirSync(dir)
+    .find((n) => /\.zip$/i.test(n) && n.includes(version) && !/nsis/i.test(n));
+  if (!name) throw new Error('缺少产物：dist/*.zip（请先执行打包）');
+  return path.join(dir, name);
+}
+
 function help() {
   console.log(`用法：node scripts/release.js [选项]
 
@@ -33,7 +42,8 @@ function help() {
   GITEE_TOKEN                  Gitee 令牌（projects 权限）
 
 约定：
-  dist/ 需先打包；GitHub 上传安装版 + 便携版，Gitee 仅上传便携版（<100MB）`);
+  dist/ 需先打包；GitHub 上传安装版 + 便携版 + 便携压缩包，
+  Gitee 上传便携版（<100MB）与不超过 100MB 的便携压缩包`);
   process.exit(0);
 }
 
@@ -177,7 +187,7 @@ async function github() {
   }
 
   const existing = new Map((release.assets || []).map((a) => [a.name, a]));
-  for (const file of [mustFile(setupExe), mustFile(portableExe)]) {
+  for (const file of [mustFile(setupExe), mustFile(portableExe), mustFile(findPortableZip())]) {
     const name = path.basename(file).replace(/ /g, '.');
     if (existing.has(name)) {
       console.log('GitHub：跳过已存在资产 ' + name);
@@ -201,7 +211,7 @@ async function github() {
   const after = await api('/releases/' + release.id + '/assets');
   if (after.status === 200) {
     const list = after.json || [];
-    for (const file of [setupExe, portableExe]) {
+    for (const file of [setupExe, portableExe, findPortableZip()]) {
       const name = path.basename(file).replace(/ /g, '.');
       const hit = list.find((a) => a.name === name);
       if (!hit) throw new Error('GitHub 资产校验失败，缺少 ' + name);
@@ -266,23 +276,32 @@ async function gitee() {
     }
   }
 
-  const file = mustFile(portableExe);
-  const size = fs.statSync(file).size;
-  if (size > GITEE_MAX) throw new Error('Gitee 单文件上限 100MB，便携版为 ' + size + ' 字节');
-  const name = path.basename(file);
   const existing = new Set((release.assets || []).map((a) => a.name));
-  if (existing.has(name)) console.log('Gitee：跳过已存在资产 ' + name);
-  else if (opts.dryRun) console.log('Gitee：将上传 ' + name);
-  else {
-    const up = await uploadMultipart(base + '/releases/' + release.id + '/attach_files', token, file);
-    if (up.status !== 201) fail('Gitee 上传失败 ' + name, up);
-    if (up.json && up.json.size && Number(up.json.size) !== size) throw new Error('Gitee 上传大小不一致：' + name);
-    console.log('Gitee：已上传 ' + name + '（' + size + ' 字节）');
+  const uploaded = [];
+  for (const file of [mustFile(portableExe), mustFile(findPortableZip())]) {
+    const size = fs.statSync(file).size;
+    const name = path.basename(file);
+    if (size > GITEE_MAX) {
+      if (file === portableExe) throw new Error('Gitee 单文件上限 100MB，便携版为 ' + size + ' 字节');
+      console.log('Gitee：' + name + ' 为 ' + size + ' 字节，超过 100MB 上限，仅上传 GitHub');
+      continue;
+    }
+    if (existing.has(name)) console.log('Gitee：跳过已存在资产 ' + name);
+    else if (opts.dryRun) console.log('Gitee：将上传 ' + name);
+    else {
+      const up = await uploadMultipart(base + '/releases/' + release.id + '/attach_files', token, file);
+      if (up.status !== 201) fail('Gitee 上传失败 ' + name, up);
+      if (up.json && up.json.size && Number(up.json.size) !== size) throw new Error('Gitee 上传大小不一致：' + name);
+      console.log('Gitee：已上传 ' + name + '（' + size + ' 字节）');
+    }
+    uploaded.push(name);
   }
 
   const after = await g('/releases/' + release.id);
   if (after.status === 200 && after.json && Array.isArray(after.json.assets)) {
-    if (!after.json.assets.some((a) => a.name === name)) throw new Error('Gitee 资产校验失败，缺少 ' + name);
+    for (const name of uploaded) {
+      if (!after.json.assets.some((a) => a.name === name)) throw new Error('Gitee 资产校验失败，缺少 ' + name);
+    }
     console.log('Gitee：资产校验通过（' + after.json.assets.map((a) => a.name).join(', ') + '）');
   }
   console.log('Gitee：https://gitee.com/' + GITEE_REPO + '/releases/tag/' + tag);

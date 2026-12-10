@@ -2080,6 +2080,10 @@ ipcMain.handle('fs:copyCross', async (_e, { sourceSessionId, sessionId, dest, it
   return true;
 });
 
+ipcMain.handle('fs:details', async (_e, { sessionId, path: p }) => {
+  return ssh.getSession(sessionId).details(p);
+});
+
 ipcMain.handle('fs:mkdir', async (_e, { sessionId, path: p }) => {
   const sess = ssh.getSession(sessionId);
   await sess.mkdir(p);

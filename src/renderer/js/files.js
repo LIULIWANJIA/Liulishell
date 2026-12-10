@@ -382,6 +382,7 @@ window.Files = (function () {
       { label: '进入目录', onClick: () => navigate(target) },
       { label: 'CD 目录', onClick: () => navigate(target, { userAction: true }) },
       { label: '收藏此目录', onClick: () => addFavorite(target) },
+      { label: '详情 / 属性…', disabled: !node, onClick: () => node && showDetailsPath(node.path) },
       { sep: true },
       { label: '新建文件…', onClick: () => createFile(target) },
       { label: '新建文件夹…', onClick: () => mkdir(target) },
@@ -550,6 +551,7 @@ window.Files = (function () {
       },
       { label: `下载所选${hasSel ? '（' + selection.size + '）' : ''}`, disabled: !hasSel, onClick: () => downloadSelection(selectedEntries()) },
       { label: '打包传输', disabled: !hasSel, onClick: () => packDownload() },
+      { label: '详情 / 属性…', disabled: !target, onClick: () => target && showDetails(target) },
       { sep: true },
       { label: '复制', disabled: !hasSel, onClick: copySelection },
       { label: '粘贴到当前目录', disabled: !hasClip, onClick: pasteHere },
@@ -563,6 +565,89 @@ window.Files = (function () {
 
   function selectedEntries() {
     return entries.filter((f) => selection.has(f.name));
+  }
+
+  /* ---------------- 文件 / 文件夹详情 ---------------- */
+
+  let detailSeq = 0;
+
+  function showDetails(entry) {
+    const sess = App.active;
+    if (!sess || !entry) return;
+    showDetailsPath(U.posix.join(sess.remotePath, entry.name));
+  }
+
+  function showDetailsPath(path) {
+    const sess = App.active;
+    if (!sess || !path) return;
+    const seq = ++detailSeq;
+    const bodyId = 'fd-body-' + seq;
+    U.openModal({
+      title: '详情',
+      width: '560px',
+      okText: '关闭',
+      hideCancel: true,
+      body: `<div class="fd-body" id="${bodyId}"><div class="fd-loading">正在计算大小并读取分区信息…</div></div>`
+    });
+    window.api
+      .fsDetails({ sessionId: sess.id, path })
+      .then((d) => {
+        if (seq !== detailSeq) return;
+        const box = document.getElementById(bodyId);
+        if (!box) return;
+        box.outerHTML = detailsHtml(d);
+      })
+      .catch((err) => {
+        if (seq !== detailSeq) return;
+        const box = document.getElementById(bodyId);
+        if (!box) return;
+        box.innerHTML = `<div class="fd-error">${U.esc(U.cleanError(err))}</div>`;
+      });
+  }
+
+  function detailsHtml(d) {
+    const fmt = (n, fallback) => {
+      const v = Number(n);
+      return n == null || !Number.isFinite(v) ? fallback || '--' : U.fmtBytes(v);
+    };
+    const rows = [];
+    const row = (k, v, cls) =>
+      rows.push(`<div class="fd-row"><span class="fd-k">${U.esc(k)}</span><span class="fd-v ${cls || ''}">${v}</span></div>`);
+    row('名称', U.esc(d.name || ''));
+    row('类型', d.isDir ? '文件夹' : d.isLink ? '符号链接' : '文件');
+    row('路径', U.esc(d.path || ''), 'fd-path');
+    row(d.isDir ? '占用大小' : '大小', fmt(d.size, d.isDir ? '无法计算' : '--'));
+    if (d.isDir && d.folder && (d.folder.files != null || d.folder.dirs != null)) {
+      row(
+        '包含',
+        `${d.folder.files == null ? '—' : d.folder.files} 个文件 · ${d.folder.dirs == null ? '—' : d.folder.dirs} 个文件夹`
+      );
+    }
+    row('修改时间', d.mtime ? U.fmtTime(d.mtime) : '--');
+    const owner = [d.owner, d.group].filter(Boolean).join(' : ');
+    row('权限', `<span class="fd-mono">${U.esc(d.perms || '')}</span>${owner ? ' · ' + U.esc(owner) : ''}`);
+    if (d.note) row('说明', U.esc(d.note));
+
+    let part;
+    if (d.partition) {
+      const p = d.partition;
+      const pct = Math.max(0, Math.min(100, Number(p.usePct) || 0));
+      const cls = pct > 90 ? 'hot' : pct > 75 ? 'amber' : 'blue';
+      part = `<div class="fd-part">
+        <div class="fd-part-title">所在分区</div>
+        <div class="fd-row"><span class="fd-k">设备</span><span class="fd-v fd-mono">${U.esc(p.fs || '')}${
+        p.type ? ' · ' + U.esc(p.type) : ''
+      }</span></div>
+        <div class="fd-row"><span class="fd-k">挂载点</span><span class="fd-v fd-path">${U.esc(p.mount || '')}</span></div>
+        <div class="fd-row"><span class="fd-k">容量</span><span class="fd-v">${fmt(p.used)} / ${fmt(p.size)}</span></div>
+        <div class="fd-row"><span class="fd-k">可用</span><span class="fd-v">${fmt(p.avail)}</span></div>
+        <div class="fd-row"><span class="fd-k">使用率</span><span class="fd-v">${pct}%</span></div>
+        <div class="meter fd-meter"><i class="fill ${cls}" style="width:${pct}%"></i></div>
+      </div>`;
+    } else {
+      part = `<div class="fd-part"><div class="fd-part-title">所在分区</div><div class="fd-muted">无法获取分区信息</div></div>`;
+    }
+    return `<div class="fd-body">${rows.join('')}${part}</div>`;
   }
 
   /** 权限管理：所有者 / 群组 / 其他 的读、写、执行，支持递归 */

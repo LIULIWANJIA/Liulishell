@@ -102,6 +102,50 @@ function loadavg() {
   return `0.${20 + (tick % 30)} 0.${30 + (tick % 20)} 0.${10 + (tick % 15)} 1/238 9981`;
 }
 
+/** du 模拟：按本地 mock 文件系统递归统计字节数 */
+function duBytes(local, depth = 0) {
+  if (depth > 32) return 0;
+  let st;
+  try {
+    st = fs.lstatSync(local);
+  } catch (_) {
+    return 0;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) return st.size || 0;
+  let total = st.size || 0;
+  let list = [];
+  try {
+    list = fs.readdirSync(local);
+  } catch (_) {
+    return total;
+  }
+  for (const name of list) total += duBytes(path.join(local, name), depth + 1);
+  return total;
+}
+
+/** df <path> 模拟：返回该路径所在挂载点（mock 中用固定映射） */
+function dfForPath(target, withType) {
+  const mounts = [
+    ['/var/lib/docker', '/dev/sdd1', 'ext4', 120, 96, 24, 80],
+    ['/data', '/dev/sdb1', 'ext4', 200, 182, 8.5, 96],
+    ['/backup', '/dev/sdc1', 'ext4', 500, 120, 380, 24],
+    ['/opt', '/dev/sde1', 'ext4', 32, 12, 20, 38],
+    ['/home', '/dev/sdf1', 'ext4', 16, 4, 12, 25],
+    ['/', '/dev/sda1', 'ext4', 50, 21, 27, 44]
+  ];
+  const p = String(target || '/');
+  const hit = mounts.find(([m]) => m === '/' || p === m || p.startsWith(m + '/')) || mounts[mounts.length - 1];
+  const [mount, dev, type, sizeGb, usedGb, availGb, pct] = hit;
+  const kb = (gb) => Math.round(gb * 1024 * 1024);
+  const line = withType
+    ? `${dev} ${type} ${kb(sizeGb)} ${kb(usedGb)} ${kb(availGb)} ${pct}% ${mount}`
+    : `${dev} ${kb(sizeGb)} ${kb(usedGb)} ${kb(availGb)} ${pct}% ${mount}`;
+  const head = withType
+    ? 'Filesystem Type 1024-blocks Used Available Capacity Mounted on'
+    : 'Filesystem 1024-blocks Used Available Capacity Mounted on';
+  return head + '\n' + line;
+}
+
 function ps() {
   const base = [
     '    PID USER     %CPU %MEM   RSS COMMAND         ',
@@ -286,6 +330,17 @@ function runCommand(cmd) {
     if (m && Number(m[2]) === 1) return 'kill: (1) - Operation not permitted';
     return '';
   }
+  if (/^stat -c '%U\|%G'/.test(c)) return 'demo|demo';
+  // mock 直接收到原始命令（没有真实 shell 处理重定向），这里剥掉 2>/dev/null
+  const stripRedir = (s) => String(s).replace(/\s+2>(?:\/dev\/null|&1)\s*$/, '').trim();
+  const duMatch = /^du\s+(-s[bk]?)\s+(?:--\s+)?(.+)$/.exec(c);
+  if (duMatch) {
+    const target = shellQuoteStrip(stripRedir(duMatch[2]));
+    const block = duMatch[1] === '-sb' ? 1 : duMatch[1] === '-sk' ? 1024 : 512;
+    return `${Math.ceil(duBytes(toLocal(target)) / block)}\t${target}`;
+  }
+  const dfMatch = /^(?:LC_ALL=C\s+)?df\s+(-P(?:T)?k?)\s+(?:--\s+)?(.+)$/.exec(c);
+  if (dfMatch) return dfForPath(shellQuoteStrip(stripRedir(dfMatch[2])), /T/.test(dfMatch[1]));
   if (/^df\b/.test(c)) return df();
   if (/^uptime -p/.test(c)) return 'up 12 days, 4 hours';
   if (/^head -n 1 \/proc\/stat/.test(c)) return cpuLine();
