@@ -20,15 +20,16 @@ window.Term = (function () {
   const OSC7_SETUP = OSC7_BASE + ' clear';
 
   let dragSid = null;
-  let dropAfter = false;
   let tabPendingRender = false;
   let tabSuppressUntil = 0;
 
-  /** 清理残留的标签拖拽状态：拖拽被连接状态变化 / 失焦打断时 dragend 可能不触发 */
+  /** 清理残留的标签拖拽状态与插入位置提示 */
   function clearTabDragState() {
     dragSid = null;
     if (!tabsEl) return;
-    tabsEl.querySelectorAll('.term-tab.dragging').forEach((n) => n.classList.remove('dragging'));
+    tabsEl
+      .querySelectorAll('.term-tab.dragging, .term-tab.drop-before, .term-tab.drop-after')
+      .forEach((n) => n.classList.remove('dragging', 'drop-before', 'drop-after'));
   }
 
   function flushTabPendingRender() {
@@ -122,21 +123,19 @@ window.Term = (function () {
     if (prevBtn) prevBtn.addEventListener('click', () => moveTabRow(-1));
     if (nextBtn) nextBtn.addEventListener('click', () => moveTabRow(1));
     if (tabsSecondScroll) tabsSecondScroll.addEventListener('scroll', updateTabArrows);
-    window.addEventListener('blur', () => {
+    /**
+     * 兜底清理：拖拽进行中浏览器不会派发 mousedown，窗口也不会触发 focus，
+     * 这两个事件出现时若仍残留 dragSid，说明上一次拖拽的 dragend 已丢失。
+     * 不能用 mouseup / blur 清理：Electron 开始拖拽时就会触发，会清掉进行中的拖拽状态导致无法排序。
+     */
+    const healStaleTabDrag = () => {
       if (!dragSid) return;
       clearTabDragState();
       flushTabPendingRender();
-    });
-    document.addEventListener('mouseup', () => {
-      if (!dragSid) return;
-      const current = dragSid;
-      setTimeout(() => {
-        // 若这期间已经开始了新的拖拽，不能误清新的拖拽状态
-        if (dragSid !== current) return;
-        clearTabDragState();
-        flushTabPendingRender();
-      }, 150);
-    });
+    };
+    window.addEventListener('focus', healStaleTabDrag);
+    document.addEventListener('mousedown', healStaleTabDrag, true);
+    document.addEventListener('dragend', healStaleTabDrag, true);
     setupInteractions();
     cmdInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
@@ -779,6 +778,7 @@ window.Term = (function () {
       // 拖动标签页排序
       tab.draggable = true;
       tab.addEventListener('dragstart', (e) => {
+        clearTabDragState();
         dragSid = tab.dataset.sid;
         tabSuppressUntil = Date.now() + 300;
         tab.classList.add('dragging');
@@ -788,11 +788,29 @@ window.Term = (function () {
         }
       });
       tab.addEventListener('dragover', (e) => {
-        if (!dragSid || dragSid === tab.dataset.sid) return;
+        if (!dragSid) return;
+        if (dragSid === tab.dataset.sid) {
+          // 拖回源标签时清掉目标上的插入提示
+          tabsEl.querySelectorAll('.term-tab.drop-before, .term-tab.drop-after').forEach((n) => {
+            n.classList.remove('drop-before', 'drop-after');
+          });
+          return;
+        }
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        // 实时显示插入位置：高亮目标标签，并在落点一侧画出插入竖线
         const r = tab.getBoundingClientRect();
-        dropAfter = e.clientX > r.left + r.width / 2;
+        const after = e.clientX > r.left + r.width / 2;
+        tabsEl.querySelectorAll('.term-tab.drop-before, .term-tab.drop-after').forEach((n) => {
+          if (n !== tab) n.classList.remove('drop-before', 'drop-after');
+        });
+        tab.classList.toggle('drop-after', after);
+        tab.classList.toggle('drop-before', !after);
+      });
+      tab.addEventListener('dragleave', (e) => {
+        // 移到标签内部子元素上时不算离开，避免提示闪烁
+        if (e.relatedTarget && tab.contains(e.relatedTarget)) return;
+        tab.classList.remove('drop-before', 'drop-after');
       });
       tab.addEventListener('drop', (e) => {
         if (!dragSid || dragSid === tab.dataset.sid) {
@@ -801,7 +819,11 @@ window.Term = (function () {
           return;
         }
         e.preventDefault();
-        App.moveSession(dragSid, tab.dataset.sid, dropAfter);
+        // 以落点坐标判断插入到目标标签的前 / 后，避免沿用上一次经过其他标签时的状态
+        const r = tab.getBoundingClientRect();
+        const after = e.clientX > r.left + r.width / 2;
+        tabSuppressUntil = Date.now() + 300;
+        App.moveSession(dragSid, tab.dataset.sid, after);
         clearTabDragState();
         tabPendingRender = false;
         renderTabs();

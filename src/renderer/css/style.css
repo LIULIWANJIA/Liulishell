@@ -512,7 +512,23 @@ body.resizing { user-select: none; cursor: grabbing; }
 .term-tab:hover { background: var(--panel-3); }
 .term-tab.active { background: var(--panel); color: var(--text); font-weight: 500; }
 .term-tab.active::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--accent); }
-.term-tab.dragging { opacity: .5; }
+.term-tab.dragging { opacity: .5; cursor: grabbing; }
+/* 拖动排序时的插入位置提示：目标标签高亮 + 落点一侧的竖线 */
+.term-tab.drop-before, .term-tab.drop-after { background: var(--accent-soft); }
+.term-tab.drop-before::before, .term-tab.drop-after::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), .18);
+  pointer-events: none;
+  z-index: 2;
+}
+.term-tab.drop-before::before { left: 0; }
+.term-tab.drop-after::before { right: 0; }
 .term-tab.detail .t-icon, .term-tab.blank .t-icon { font-size: 10px; opacity: .85; flex: 0 0 auto; font-family: var(--font-mono); }
 .term-tab .dot { width: 6px; height: 6px; flex: 0 0 auto; }
 .term-tab .t-name { min-width: 0; overflow: hidden; display: flex; align-items: center; gap: 4px; }

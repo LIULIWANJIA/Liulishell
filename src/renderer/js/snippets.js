@@ -123,7 +123,7 @@ window.Snippets = (function () {
   let pendingRender = false;
   let suppressClickUntil = 0;
 
-  /** 清理残留拖拽状态：拖拽被断开连接 / 重绘 / 失焦打断时 dragend 可能不触发 */
+  /** 清理残留拖拽状态 */
   function clearDragState() {
     dragId = null;
     const wrap = $('#snip-list');
@@ -137,23 +137,20 @@ window.Snippets = (function () {
     render();
   }
 
-  window.addEventListener('blur', () => {
+  /**
+   * 兜底清理：拖拽进行中浏览器不会派发 mousedown，窗口也不会触发 focus，
+   * 这两个事件出现时若仍残留 dragId，说明上一次拖拽的 dragend 已丢失。
+   * 不能用 mouseup / blur 清理：Electron 开始拖拽时就会触发，会清掉进行中的拖拽状态导致无法排序。
+   */
+  function healStaleDrag() {
     if (!dragId) return;
     clearDragState();
     flushPendingRender();
-  });
+  }
 
-  // 原生拖拽期间一般不会派发 mouseup；这里作为拖拽被取消、dragend 丢失时的兜底
-  document.addEventListener('mouseup', () => {
-    if (!dragId) return;
-    const current = dragId;
-    setTimeout(() => {
-      // 若这期间已经开始了新的拖拽，不能误清新的拖拽状态
-      if (dragId !== current) return;
-      clearDragState();
-      flushPendingRender();
-    }, 150);
-  });
+  window.addEventListener('focus', healStaleDrag);
+  document.addEventListener('mousedown', healStaleDrag, true);
+  document.addEventListener('dragend', healStaleDrag, true);
 
   function render() {
     if (dragId) {
@@ -269,13 +266,15 @@ window.Snippets = (function () {
 
       /* ---- 拖动排序 ---- */
       item.addEventListener('dragstart', (e) => {
+        clearDragState();
         dragId = item.dataset.id;
         suppressClickUntil = Date.now() + 300;
+        // 同步加上拖拽样式：若用 setTimeout，拖拽很快结束时会晚于 dragend 执行，导致节点一直保持灰色
+        item.classList.add('dragging');
         e.dataTransfer.effectAllowed = 'move';
         try {
           e.dataTransfer.setData('text/plain', dragId);
         } catch (_) {}
-        setTimeout(() => item.classList.add('dragging'), 0);
       });
       item.addEventListener('dragend', () => {
         suppressClickUntil = Date.now() + 300;
@@ -304,15 +303,21 @@ window.Snippets = (function () {
         }
         const r = item.getBoundingClientRect();
         const after = e.clientX > r.left + r.width / 2;
-        const items = board.items.slice();
+        // 拖拽期间数据可能被刷新替换过，按 id 重新取当前板块
+        const curBoard = boards().find((b) => b.id === board.id) || board;
+        const items = (curBoard.items || []).slice();
         const from = items.findIndex((x) => x.id === dragId);
-        if (from < 0) return;
+        if (from < 0) {
+          clearDragState();
+          flushPendingRender();
+          return;
+        }
         const [moved] = items.splice(from, 1);
         let to = items.findIndex((x) => x.id === targetId);
         if (to < 0) to = items.length;
         if (after) to += 1;
         items.splice(to, 0, moved);
-        board.items = items;
+        curBoard.items = items;
         clearDragState();
         suppressClickUntil = Date.now() + 300;
         await persist();

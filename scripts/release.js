@@ -15,7 +15,14 @@ const GITEE_MAX = 100 * 1024 * 1024;
 const opts = parseArgs(process.argv);
 const version = opts.version || PKG.version;
 const tag = 'v' + version;
-const notes = opts.notes ? fs.readFileSync(opts.notes, 'utf8').trim() : '';
+const NOTES_FOOTER = [
+  '单文件exe便携版 为高压缩率版(为了压缩体积到100M以内能上传gitee)',
+  '每次启动会解压依赖文件',
+  '启动速度不如安装版本/压缩包便携版',
+  '建议使用安装包版本/压缩包便携版'
+].join('\n');
+const baseNotes = opts.notes ? fs.readFileSync(opts.notes, 'utf8').trim() : '';
+const notes = baseNotes ? (baseNotes.includes(NOTES_FOOTER) ? baseNotes : baseNotes + '\n\n' + NOTES_FOOTER) : '';
 const setupExe = path.join(ROOT, 'dist', `LIULI Shell Setup ${version}.exe`);
 const portableExe = path.join(ROOT, 'dist', `LIULI Shell ${version} Portable.exe`);
 
